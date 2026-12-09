@@ -60,6 +60,9 @@ Input conventions (`projects/mmdet3d_plugin/datasets/kitscenes_multimodal_datase
   so a plain resize would show objects at ~0.6x their trained size.
 - **Ego state (CAN bus)**: causal backward differences at 10 Hz for velocity,
   acceleration and yaw rate, in the ego frame. Only past poses are read.
+  The poses are turned by 90 deg about the vertical axis (quaternion with
+  qw >= 0), so that the heading (~0 deg in the keyframe-local frame) stays away
+  from the 0/360 deg wrap of the CAN-bus patch angle.
 - **Command**: the 3 s label `high_level_instruction_3s`, matching the 3 s
   planning horizon. Turn right -> 0, turn left / u-turn -> 1, everything
   else -> 2 (as in nuScenes).

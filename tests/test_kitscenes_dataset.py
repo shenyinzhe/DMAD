@@ -223,6 +223,22 @@ class TestKITScenesSynthetic(unittest.TestCase):
         for s in infos:
             self.assertEqual(s['can_bus'].shape, (18,))
 
+    def test_heading_near_zero_does_not_wrap(self):
+        # keyframe-local headings alternate around 0 deg, one quaternion is stored as -q
+        for f, pose in self.fixture[self.uuid][str(self.kf)]['traj_past'].items():
+            yaw = 0.001 if int(f) % 2 else -0.001
+            q = [np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)]
+            pose['rotation_wxyz'] = [-v for v in q] if int(f) == self.kf - 5 else q
+        with open(self.tmp.name, 'w') as fh:
+            json.dump(self.fixture, fh)
+        infos = self.ds.load_annotations(self.tmp.name)
+        angles = [s['can_bus'][-1] for s in infos]
+        np.testing.assert_allclose(angles, 90.0, atol=0.1)          # far from the 0/360 wrap
+        for s in infos:
+            self.assertGreater(s['can_bus'][3], 0.0)                 # qw >= 0
+            self.assertLess(abs(s['can_bus'][12]), 0.03)             # yaw rate 0.02 rad/s, not ~2*pi/0.1
+            self.assertAlmostEqual(s['can_bus'][13], 10.0, places=4)  # speed unchanged in the turned frame
+
     def test_command_text_is_3s_label(self):
         infos = self.ds.load_annotations(self.tmp.name)
         for s in infos:
