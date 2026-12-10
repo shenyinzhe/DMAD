@@ -20,6 +20,11 @@ Input conventions:
    acceleration and angular rate, rotated into the vehicle frame and written to
    the nuScenes CAN-bus slots (accel 7:10 with gravity 9.807 in z, angular rate
    10:13, velocity 13:16). Ego z is set to 0. Only past poses are read.
+   The poses are handed over turned by 90 deg about the vertical axis
+   (`GLOBAL_YAW`), with qw >= 0: in the keyframe-local frame the heading is
+   ~0 deg, on the 0/360 deg wrap of the CAN-bus patch angle, and the model would
+   see a ~360 deg heading change between queue frames whenever a past heading
+   is slightly negative. Relative motion and camera geometry are unchanged.
 3. Driving command from the 3 s label window (`high_level_instruction_3s`),
    matching the 6 x 0.5 s = 3 s planning horizon. Text -> command:
    turn right=0, turn left/u-turn=1, everything else=2 (nuScenes convention).
@@ -97,6 +102,7 @@ NUSCENES_CAMERAS = {
 }
 GRAVITY = 9.807
 DT = 0.1  # 10 Hz source
+GLOBAL_YAW = math.pi / 2  # keyframe-local frame -> frame handed to the model
 
 
 # --- small pure helpers (unit-tested) -------------------------------------
@@ -144,8 +150,24 @@ def euler_angles(rotation_wxyz):
     return np.array([roll, pitch, yaw])
 
 
+def wrap_angle(angle):
+    """Angle(s) in [-pi, pi)."""
+    return (np.asarray(angle) + math.pi) % (2 * math.pi) - math.pi
+
+
+def rotate_pose(pose, yaw=GLOBAL_YAW):
+    """`pose` turned by `yaw` about the vertical axis (position and orientation), qw >= 0."""
+    c, s = math.cos(yaw), math.sin(yaw)
+    x, y = pose['translation'][:2]
+    rotation = Quaternion(axis=[0., 0., 1.], angle=yaw) * Quaternion(pose['rotation_wxyz'])
+    if rotation.w < 0:
+        rotation = -rotation
+    return dict(pose, translation=[c * x - s * y, s * x + c * y] + list(pose['translation'][2:]),
+                rotation_wxyz=list(rotation.elements))
+
+
 def causal_kinematics(poses, frame):
-    """Velocity, acceleration (xy, keyframe-local frame) and angular rate at `frame`.
+    """Velocity, acceleration (xy, frame of `poses`) and angular rate at `frame`.
 
     `poses` maps frame index -> pose dict. Backward differences; falls back to a
     forward difference only when no past pose exists (never at a Multimodal keyframe).
@@ -161,13 +183,13 @@ def causal_kinematics(poses, frame):
     angular_rate = np.zeros(3)
     if frame - 1 in poses:
         velocity = (xy(frame) - xy(frame - 1)) / DT
-        angular_rate = (eul(frame) - eul(frame - 1)) / DT
+        angular_rate = wrap_angle(eul(frame) - eul(frame - 1)) / DT
         if frame - 2 in poses:
             previous_velocity = (xy(frame - 1) - xy(frame - 2)) / DT
             acceleration = (velocity - previous_velocity) / DT
     elif frame + 1 in poses:
         velocity = (xy(frame + 1) - xy(frame)) / DT
-        angular_rate = (eul(frame + 1) - eul(frame)) / DT
+        angular_rate = wrap_angle(eul(frame + 1) - eul(frame)) / DT
         if frame + 2 in poses:
             next_velocity = (xy(frame + 2) - xy(frame + 1)) / DT
             acceleration = (next_velocity - velocity) / DT
@@ -279,7 +301,7 @@ class KITScenesMultimodalDataset(NuScenesE2EDataset):
             }
 
         # Only past poses are used: no future pose enters any input.
-        poses = {int(f): p for f, p in traj_past.items()}
+        poses = {int(f): rotate_pose(p) for f, p in traj_past.items()}
         if kf not in poses:
             raise ValueError(f'keyframe {kf} missing from traj_past')
 
